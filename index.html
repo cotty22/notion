@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>미니 노션</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    display: flex;
+    height: 100vh;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+    color: #37352f;
+  }
+
+  /* ---------- 사이드바 ---------- */
+  #sidebar {
+    width: 240px;
+    flex-shrink: 0;
+    background: #f7f6f3;
+    border-right: 1px solid #e9e9e7;
+    padding: 12px 8px;
+    overflow-y: auto;
+  }
+  #sidebar h2 {
+    font-size: 12px;
+    color: #91918e;
+    margin: 4px 8px 8px;
+    font-weight: 600;
+  }
+  .page-item {
+    display: flex;
+    align-items: center;
+    padding: 5px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 14px;
+  }
+  .page-item:hover { background: #ebebea; }
+  .page-item.active { background: #e4e4e2; font-weight: 600; }
+  .page-item .name {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .page-item .del {
+    visibility: hidden;
+    border: none;
+    background: none;
+    color: #91918e;
+    cursor: pointer;
+    font-size: 14px;
+  }
+  .page-item:hover .del { visibility: visible; }
+  #add-page {
+    width: 100%;
+    margin-top: 8px;
+    padding: 6px 8px;
+    border: none;
+    background: none;
+    text-align: left;
+    color: #91918e;
+    font-size: 14px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  #add-page:hover { background: #ebebea; }
+
+  /* ---------- 본문 ---------- */
+  #main { flex: 1; overflow-y: auto; }
+  #page {
+    max-width: 720px;
+    margin: 0 auto;
+    padding: 72px 48px 200px;
+  }
+  #page-title {
+    font-size: 40px;
+    font-weight: 700;
+    outline: none;
+    margin-bottom: 16px;
+  }
+  [contenteditable]:empty::before {
+    content: attr(data-placeholder);
+    color: #c4c4c2;
+    pointer-events: none;
+  }
+
+  /* ---------- 블록 ---------- */
+  .row {
+    display: flex;
+    align-items: flex-start;
+    padding: 3px 0;
+  }
+  .prefix {
+    width: 24px;
+    flex-shrink: 0;
+    text-align: center;
+    line-height: 1.6;
+    user-select: none;
+  }
+  .text {
+    flex: 1;
+    outline: none;
+    line-height: 1.6;
+    font-size: 16px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    min-height: 1.6em;
+  }
+  .children { margin-left: 24px; }
+
+  .block-heading1 > .row .text { font-size: 30px; font-weight: 700; line-height: 1.3; margin-top: 16px; }
+  .block-heading2 > .row .text { font-size: 22px; font-weight: 600; line-height: 1.3; margin-top: 10px; }
+  .block-todo.checked > .row .text { color: #a5a5a3; text-decoration: line-through; }
+  .prefix input { margin: 6px 0 0; cursor: pointer; }
+
+  #help {
+    margin-top: 48px;
+    padding-top: 16px;
+    border-top: 1px solid #e9e9e7;
+    font-size: 13px;
+    color: #91918e;
+    line-height: 1.8;
+  }
+  #help code { background: #f1f1ef; padding: 1px 5px; border-radius: 3px; }
+</style>
+</head>
+<body>
+
+<aside id="sidebar">
+  <h2>페이지</h2>
+  <div id="page-list"></div>
+  <button id="add-page">+ 새 페이지</button>
+</aside>
+
+<main id="main">
+  <div id="page">
+    <div id="page-title" contenteditable="true" data-placeholder="제목 없음"></div>
+    <div id="blocks"></div>
+    <div id="help">
+      <code>#</code> + 스페이스 → 큰 제목 · <code>##</code> + 스페이스 → 작은 제목 ·
+      <code>-</code> + 스페이스 → 목록 · <code>[]</code> + 스페이스 → 할 일<br>
+      <code>Enter</code> 새 블록 · <code>Tab</code> 들여쓰기 · <code>Shift+Tab</code> 내어쓰기 ·
+      <code>Backspace</code>(맨 앞에서) 일반 텍스트로 / 윗 블록과 합치기
+    </div>
+  </div>
+</main>
+
+<script>
+/* =========================================================
+   1. 데이터 모델 — "모든 것이 블록"
+   ---------------------------------------------------------
+   block = { id, type, properties, content(자식 id 배열), parentId }
+   페이지도 type이 "page"인 블록이다.
+   ========================================================= */
+const STORAGE_KEY = "mini-notion";
+
+let state = {
+  blocks: {},        // id -> block (평평한 저장소)
+  pages: [],         // 최상위 페이지 id 목록
+  currentPage: null,
+};
+
+function uid() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+
+function createBlock(type, parentId, title = "") {
+  const block = { id: uid(), type, properties: { title }, content: [], parentId };
+  state.blocks[block.id] = block;
+  return block;
+}
+
+function createPage(title = "") {
+  const page = createBlock("page", null, title);
+  const first = createBlock("text", page.id);
+  page.content.push(first.id);
+  state.pages.push(page.id);
+  return page;
+}
+
+function deleteBlockDeep(id) {
+  const block = state.blocks[id];
+  if (!block) return;
+  block.content.forEach(deleteBlockDeep);
+  delete state.blocks[id];
+}
+
+/* =========================================================
+   2. 저장 / 불러오기 (localStorage)
+   ========================================================= */
+let saveTimer = null;
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+  }, 300);
+}
+
+function load() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) state = JSON.parse(raw);
+  } catch (e) {}
+  if (!state.pages || state.pages.length === 0) {
+    state = { blocks: {}, pages: [], currentPage: null };
+    const page = createPage("시작하기");
+    state.blocks[page.content[0]].properties.title = "여기에 입력해 보세요";
+    state.currentPage = page.id;
+  }
+  if (!state.blocks[state.currentPage]) state.currentPage = state.pages[0];
+}
+
+/* =========================================================
+   3. 렌더링 — 블록을 그리고, 자식을 재귀로 그린다
+   ========================================================= */
+const $pageList = document.getElementById("page-list");
+const $pageTitle = document.getElementById("page-title");
+const $blocks = document.getElementById("blocks");
+
+function renderSidebar() {
+  $pageList.innerHTML = "";
+  state.pages.forEach((id) => {
+    const page = state.blocks[id];
+    const item = document.createElement("div");
+    item.className = "page-item" + (id === state.currentPage ? " active" : "");
+
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = "📄 " + (page.properties.title || "제목 없음");
+
+    const del = document.createElement("button");
+    del.className = "del";
+    del.textContent = "✕";
+    del.title = "페이지 삭제";
+    del.onclick = (e) => { e.stopPropagation(); removePage(id); };
+
+    item.onclick = () => { state.currentPage = id; save(); render(); };
+    item.append(name, del);
+    $pageList.append(item);
+  });
+}
+
+function renderBlock(id) {
+  const block = state.blocks[id];
+
+  const el = document.createElement("div");
+  el.className = "block block-" + block.type + (block.properties.checked ? " checked" : "");
+  el.dataset.id = id;
+
+  const row = document.createElement("div");
+  row.className = "row";
+
+  // 타입별 앞머리 (글머리표, 체크박스)
+  if (block.type === "bullet" || block.type === "todo") {
+    const prefix = document.createElement("div");
+    prefix.className = "prefix";
+    if (block.type === "bullet") {
+      prefix.textContent = "•";
+    } else {
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = !!block.properties.checked;
+      box.onchange = () => {
+        block.properties.checked = box.checked;
+        save();
+        render();
+      };
+      prefix.append(box);
+    }
+    row.append(prefix);
+  }
+
+  const text = document.createElement("div");
+  text.className = "text";
+  text.contentEditable = "true";
+  text.dataset.id = id;
+  text.dataset.placeholder =
+    block.type === "heading1" ? "제목 1" :
+    block.type === "heading2" ? "제목 2" :
+    block.type === "todo" ? "할 일" :
+    block.type === "bullet" ? "목록" : "";
+  text.textContent = block.properties.title;
+  row.append(text);
+
+  const children = document.createElement("div");
+  children.className = "children";
+  block.content.forEach((childId) => children.append(renderBlock(childId))); // 재귀
+
+  el.append(row, children);
+  return el;
+}
+
+function render(focusId, caret) {
+  const page = state.blocks[state.currentPage];
+  renderSidebar();
+  $pageTitle.textContent = page.properties.title;
+  $blocks.innerHTML = "";
+  page.content.forEach((id) => $blocks.append(renderBlock(id)));
+  if (focusId) focusBlock(focusId, caret);
+}
+
+/* =========================================================
+   4. 커서(caret) 도우미
+   ========================================================= */
+function getCaret(el) {
+  const sel = window.getSelection();
+  if (!sel.rangeCount) return 0;
+  const range = sel.getRangeAt(0).cloneRange();
+  range.selectNodeContents(el);
+  range.setEnd(sel.getRangeAt(0).startContainer, sel.getRangeAt(0).startOffset);
+  return range.toString().length;
+}
+
+function setCaret(el, offset) {
+  el.focus();
+  const node = el.firstChild;
+  const range = document.createRange();
+  if (node && node.nodeType === Node.TEXT_NODE) {
+    range.setStart(node, Math.min(offset, node.length));
+  } else {
+    range.setStart(el, 0);
+  }
+  range.collapse(true);
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+function focusBlock(id, offset = 0) {
+  const el = $blocks.querySelector('.text[data-id="' + id + '"]');
+  if (el) setCaret(el, offset);
+}
+
+// 화면에 보이는 순서대로 이전/다음 블록 찾기
+function neighbor(el, dir) {
+  const all = [...$blocks.querySelectorAll(".text")];
+  return all[all.indexOf(el) + dir] || null;
+}
+
+/* =========================================================
+   5. 블록 조작 — 전부 "부모의 content 배열 수정"으로 끝난다
+   ========================================================= */
+function splitBlock(block, el) {
+  const text = el.textContent;
+  const offset = getCaret(el);
+
+  // 빈 목록/할 일/제목에서 Enter → 일반 텍스트로 되돌리기
+  if (text === "" && block.type !== "text") {
+    block.type = "text";
+    delete block.properties.checked;
+    return render(block.id, 0);
+  }
+
+  block.properties.title = text.slice(0, offset);
+  const nextType = (block.type === "bullet" || block.type === "todo") ? block.type : "text";
+  const next = createBlock(nextType, block.parentId, text.slice(offset));
+
+  const parent = state.blocks[block.parentId];
+  parent.content.splice(parent.content.indexOf(block.id) + 1, 0, next.id);
+  render(next.id, 0);
+}
+
+function mergeWithPrevious(block, el) {
+  const prevEl = neighbor(el, -1);
+  if (!prevEl) return;
+  const prev = state.blocks[prevEl.dataset.id];
+  const joinAt = prev.properties.title.length;
+  const parent = state.blocks[block.parentId];
+
+  // 자식이 있으면 내 자리로 올려 보낸다
+  block.content.forEach((cid) => (state.blocks[cid].parentId = parent.id));
+  parent.content.splice(parent.content.indexOf(block.id), 1, ...block.content);
+
+  prev.properties.title += el.textContent;
+  delete state.blocks[block.id];
+  render(prev.id, joinAt);
+}
+
+function indent(block, caret) {
+  const parent = state.blocks[block.parentId];
+  const idx = parent.content.indexOf(block.id);
+  if (idx === 0) return; // 윗 형제가 있어야 들여쓰기 가능
+  const newParent = state.blocks[parent.content[idx - 1]];
+  parent.content.splice(idx, 1);
+  newParent.content.push(block.id);
+  block.parentId = newParent.id;
+  render(block.id, caret);
+}
+
+function outdent(block, caret) {
+  const parent = state.blocks[block.parentId];
+  if (parent.type === "page") return; // 이미 최상위
+  const grand = state.blocks[parent.parentId];
+  parent.content.splice(parent.content.indexOf(block.id), 1);
+  grand.content.splice(grand.content.indexOf(parent.id) + 1, 0, block.id);
+  block.parentId = grand.id;
+  render(block.id, caret);
+}
+
+function removePage(id) {
+  if (!confirm("이 페이지를 삭제할까요?")) return;
+  deleteBlockDeep(id);
+  state.pages = state.pages.filter((p) => p !== id);
+  if (state.pages.length === 0) createPage();
+  if (state.currentPage === id) state.currentPage = state.pages[0];
+  save();
+  render();
+}
+
+/* =========================================================
+   6. 이벤트 — 블록 영역 전체에 한 번만 건다 (이벤트 위임)
+   ========================================================= */
+const SHORTCUTS = { "# ": "heading1", "## ": "heading2", "- ": "bullet", "[] ": "todo" };
+
+$blocks.addEventListener("input", (e) => {
+  const el = e.target.closest(".text");
+  if (!el) return;
+  const block = state.blocks[el.dataset.id];
+  let text = el.textContent.replace(/ /g, " ");
+
+  // 마크다운 단축 입력: "# ", "- ", "[] " ...
+  for (const [prefix, type] of Object.entries(SHORTCUTS)) {
+    if (block.type === "text" && text.startsWith(prefix)) {
+      block.type = type;
+      block.properties.title = text.slice(prefix.length);
+      save();
+      return render(block.id, 0);
+    }
+  }
+
+  block.properties.title = el.textContent;
+  save();
+});
+
+$blocks.addEventListener("keydown", (e) => {
+  const el = e.target.closest(".text");
+  if (!el || e.isComposing) return; // 한글 조합 중에는 건드리지 않는다
+  const block = state.blocks[el.dataset.id];
+  const caret = getCaret(el);
+  const collapsed = window.getSelection().isCollapsed;
+
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    splitBlock(block, el);
+    save();
+  } else if (e.key === "Backspace" && caret === 0 && collapsed) {
+    e.preventDefault();
+    if (block.type !== "text") {
+      block.type = "text";
+      delete block.properties.checked;
+      render(block.id, 0);
+    } else {
+      mergeWithPrevious(block, el);
+    }
+    save();
+  } else if (e.key === "Tab") {
+    e.preventDefault();
+    block.properties.title = el.textContent;
+    e.shiftKey ? outdent(block, caret) : indent(block, caret);
+    save();
+  } else if (e.key === "ArrowUp" && caret === 0) {
+    const prev = neighbor(el, -1);
+    e.preventDefault();
+    prev ? setCaret(prev, prev.textContent.length) : setCaret($pageTitle, $pageTitle.textContent.length);
+  } else if (e.key === "ArrowDown" && caret === el.textContent.length) {
+    const next = neighbor(el, 1);
+    if (next) { e.preventDefault(); setCaret(next, 0); }
+  }
+});
+
+// 붙여넣기는 서식 없이 텍스트만
+document.addEventListener("paste", (e) => {
+  if (!e.target.closest || !e.target.closest("[contenteditable]")) return;
+  e.preventDefault();
+  const text = (e.clipboardData.getData("text/plain") || "").replace(/\r?\n/g, " ");
+  document.execCommand("insertText", false, text);
+});
+
+// 페이지 제목
+$pageTitle.addEventListener("input", () => {
+  state.blocks[state.currentPage].properties.title = $pageTitle.textContent;
+  save();
+  renderSidebar();
+});
+$pageTitle.addEventListener("keydown", (e) => {
+  if (e.isComposing) return;
+  if (e.key === "Enter" || e.key === "ArrowDown") {
+    e.preventDefault();
+    const first = state.blocks[state.currentPage].content[0];
+    if (first) focusBlock(first, 0);
+  }
+});
+
+document.getElementById("add-page").onclick = () => {
+  const page = createPage();
+  state.currentPage = page.id;
+  save();
+  render();
+  $pageTitle.focus();
+};
+
+/* =========================================================
+   7. 시작
+   ========================================================= */
+load();
+render();
+</script>
+</body>
+</html>
